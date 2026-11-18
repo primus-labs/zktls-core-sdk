@@ -1,9 +1,9 @@
 const pEnv = 'production'
 const pEnvMap = {
   production: {
-    PRIMUS_PROXY_URL: 'wss://api2.padolabs.org/algorithm-proxy',
-    PRIMUS_MPC_URL: 'wss://api2.padolabs.org/algorithm',
-    PROXY_URL: 'wss://api2.padolabs.org/algoproxy',
+    PRIMUS_PROXY_URL: 'wss://api2.padolabs.org/algorithm-proxy-reqref',
+    PRIMUS_MPC_URL: 'wss://api2.padolabs.org/algorithm-reqref',
+    PROXY_URL: 'wss://api2.padolabs.org/algoproxy-reqref',
     BASE_SERVICE_URL: 'https://api.padolabs.org',
     PADO_ADDRESS: '0x5Ed3176045F68617B0958a61ac1868875C98C14d',
   },
