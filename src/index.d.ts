@@ -99,6 +99,7 @@ export type AttModeInput = {
 
 export type AttRequestOptions = {
     requestid?: string;
+    allJsonResponseFlag?: 'true' | 'false';
     attMode?: AttModeInput;
     attConditions?: AttConditions;
     additionParams?: string;

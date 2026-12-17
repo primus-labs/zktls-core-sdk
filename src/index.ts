@@ -30,6 +30,8 @@ import { getAppQuote } from './api';
 import { eventReport } from './utils/eventReport'
 import { safeJsonParse } from './utils/safeJsonParse';
 import { ClientType, EventReportRawData } from './api/index.d';
+import { getJsonPathValue, getRawJsonPathValue } from './utils/rawJson';
+import { getRawHtmlByXPath } from './utils/rawHtml';
 
 const KNOWN_EXTRA_DATA_ERROR_CODES = new Set([
   '-1200010',
@@ -58,6 +60,8 @@ class PrimusCoreTLS {
   algoUrls: AlgorithmUrls
   private _isAttesting: boolean = false;
   private _allPrivateData: Record<string, string> = {};
+  private _allJsonResponse: Record<string, Array<{ id: string; content: any }>> = {};
+  private _allResponseResolves: Record<string, AttNetworkResponseResolve[][]> = {};
   private _concurrency: number = 1;
   private _algorithmPool?: ProcessAlgorithmPool;
 
@@ -551,7 +555,9 @@ class PrimusCoreTLS {
         attestationResult,
         attParams.requestid,
         eventReportBaseParams,
-        startOptions
+        startOptions,
+        attRequest.allJsonResponseFlag,
+        attRequest.responseResolves
       );
     } catch (e: any) {
       if (e?.code === 'timeout') {
@@ -671,11 +677,13 @@ class PrimusCoreTLS {
     res: any,
     requestId: string,
     eventReportBaseParams: ReturnType<PrimusCoreTLS['_buildEventReportBaseParams']>,
-    startOptions: ReturnType<PrimusCoreTLS['_resolveStartAttestationOptions']>
+    startOptions: ReturnType<PrimusCoreTLS['_resolveStartAttestationOptions']>,
+    allJsonResponseFlag?: 'true' | 'false',
+    responseResolves?: AttNetworkResponseResolve[] | AttNetworkResponseResolve[][]
   ): Promise<StartAttestationResult> {
     const { retcode, content, details } = res
     if (retcode === '0') {
-      const { balanceGreaterThanBaseValue, signature, encodedData, extraData, privateData } = content
+      const { balanceGreaterThanBaseValue, signature, encodedData, extraData, privateData, allJsonResponse } = content
       if (balanceGreaterThanBaseValue === 'true' && signature) {
         if (
           typeof privateData === 'string' &&
@@ -683,6 +691,20 @@ class PrimusCoreTLS {
           requestId.trim() !== ''
         ) {
           this._allPrivateData[requestId] = privateData;
+        }
+        if (
+          allJsonResponseFlag === 'true' &&
+          Array.isArray(allJsonResponse)
+        ) {
+          this._allJsonResponse[requestId] = allJsonResponse.map((item: any, index: number) => ({
+            id: String(index),
+            content: item,
+          }));
+          this._allResponseResolves[requestId] = !Array.isArray(responseResolves)
+            ? []
+            : Array.isArray(responseResolves[0])
+              ? responseResolves as AttNetworkResponseResolve[][]
+              : [responseResolves as AttNetworkResponseResolve[]];
         }
         await this._emitProgressIfNeeded(startOptions, {
           type: 'proof-ready',
@@ -918,6 +940,44 @@ class PrimusCoreTLS {
     } catch (err) {
       console.error("Failed to parse privateData:", (err as Error).message);
       return undefined;
+    }
+  }
+
+  getAllJsonResponse(requestId: string): Array<{ id: string; content: any }> | undefined {
+    return this._allJsonResponse[requestId];
+  }
+
+  getPlainResponse(
+    requestId: string,
+    index: number,
+    fieldPath: string,
+    options?: { raw?: boolean }
+  ): string | undefined {
+    const response = this._allJsonResponse[requestId]?.[index]?.content;
+    if (response === undefined || response === null) return '';
+    const normalizePath = (path: string) => path.endsWith('?') ? path.slice(0, -1) : path;
+    const responseResolve = this._allResponseResolves[requestId]?.[index]
+      ?.find((item) => normalizePath(item.parsePath) === normalizePath(fieldPath));
+    const parseType = responseResolve?.parseType
+      ?? (fieldPath.startsWith('$') ? 'json' : 'html');
+
+    if (parseType === 'html') {
+      if (typeof response !== 'string') return '';
+      return getRawHtmlByXPath(response, normalizePath(fieldPath)) ?? '';
+    }
+
+    if (options?.raw === true) {
+      if (typeof response !== 'string') return '';
+      return getRawJsonPathValue(response, normalizePath(fieldPath)) ?? '';
+    }
+
+    try {
+      const parsed = typeof response === 'string' ? JSON.parse(response) : response;
+      const value = getJsonPathValue(parsed, normalizePath(fieldPath));
+      if (value === undefined || value === null) return '';
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    } catch {
+      return '';
     }
   }
 
