@@ -51,7 +51,7 @@ export function getRawJsonPathValue(source: string, path: string): string | unde
   };
 
   let start = skipWhitespace(0);
-  for (const segment of segments) {
+  for (const [position, segment] of segments.entries()) {
     start = skipWhitespace(start);
     if (typeof segment === 'string' && source[start] === '{') {
       let cursor = start + 1;
@@ -71,16 +71,18 @@ export function getRawJsonPathValue(source: string, path: string): string | unde
       }
       if (!found) return undefined;
       start = found.start;
-      if (segment === segments[segments.length - 1]) return source.slice(found.start, found.end);
+      if (position === segments.length - 1) return source.slice(found.start, found.end);
     } else if (typeof segment === 'number' && source[start] === '[') {
       let cursor = start + 1;
       for (let i = 0; i <= segment; i++) {
         cursor = skipWhitespace(cursor);
+        if (cursor >= source.length || source[cursor] === ']') return undefined;
         const valueStart = cursor;
         const valueEnd = scanValue(valueStart);
         if (i === segment) {
-          if (i === segments[segments.length - 1]) return source.slice(valueStart, valueEnd);
+          if (position === segments.length - 1) return source.slice(valueStart, valueEnd);
           start = valueStart;
+          break;
         }
         cursor = skipWhitespace(valueEnd);
         if (source[cursor] === ',') cursor++;
