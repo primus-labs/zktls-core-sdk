@@ -7,7 +7,7 @@ export function assemblyParams(att: SignedAttRequest, algorithmUrls: AlgorithmUr
     let { primusMpcUrl, primusProxyUrl, proxyUrl } = algorithmUrls
     let padoUrl = primusProxyUrl;
     let modelType = "proxytls";
-    const { attRequest: { request, responseResolves, attMode, userAddress, appId, additionParams, sslCipher, noProxy, requestInterval, attConditions, requestid: inputRequestId }, appSignature } = att
+    const { attRequest: { request, responseResolves, attMode, userAddress, appId, additionParams, sslCipher, noProxy, requestInterval, attConditions, requestid: inputRequestId, allJsonResponseFlag }, appSignature } = att
     const requestUrl = Array.isArray(request) ? request[0].url : request.url;
     let host = new URL(requestUrl).host;
     const requestid = normalizeRequestId(inputRequestId);
@@ -23,6 +23,7 @@ export function assemblyParams(att: SignedAttRequest, algorithmUrls: AlgorithmUr
     const attestationParams = {
         source: "source", // not empty
         requestid,
+        getAllJsonResponse: allJsonResponseFlag === 'true' ? 'true' : 'false',
         padoUrl,
         proxyUrl,
         getdatatime: timestamp,
@@ -69,13 +70,16 @@ function assemblyRequest(request: AttNetworkRequest | AttNetworkRequest[]) {
     }))
 }
 
-function _getField(parsePath: string, op?: string) {
+function _getField(parsePath: string, op?: string, parseType?: string) {
+    const formatPath = parseType === 'html' && !parsePath.endsWith('?')
+        ? `${parsePath}?`
+        : parsePath;
     if (op === "SHA256_EX") {
-        return { "type": "FIELD_ARITHMETIC", "op": "SHA256", "field": parsePath };
+        return { "type": "FIELD_ARITHMETIC", "op": "SHA256", "field": formatPath };
     } else if (op === "SHA256_WITH_SALT") {
-        return { "type": "FIELD_ARITHMETIC", "op": "SHA256_WITH_SALT", "field": parsePath };
+        return { "type": "FIELD_ARITHMETIC", "op": "SHA256_WITH_SALT", "field": formatPath };
     }
-    return parsePath;
+    return formatPath;
 }
 function _getOp(op?: string) {
     if (op === "SHA256_EX") {
@@ -107,7 +111,7 @@ function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNet
         const subconditions = group.map(rR => {
             let itemOp = '';
             let itemValue = '';
-            const { keyName, parsePath } = rR;
+            const { keyName, parsePath, parseType } = rR;
             if (urlItemConditions && Array.isArray(urlItemConditions)) {
                 // Find matching condition by field name
                 const matchingCondition = urlItemConditions.find((cond) => {
@@ -130,7 +134,7 @@ function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNet
                 }
             }
             return {
-                field: _getField(parsePath, itemOp),
+                field: _getField(parsePath, itemOp, parseType),
                 reveal_id: keyName,
                 op: _getOp(itemOp),
                 type: _getType(itemOp),
