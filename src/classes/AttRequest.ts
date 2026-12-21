@@ -9,6 +9,7 @@ export class AttRequest {
   userAddress: string;
   timestamp: number;
   requestid?: string;
+  allJsonResponseFlag?: 'true' | 'false';
   
   attMode?: AttMode;
   attConditions?: AttConditions;
@@ -25,6 +26,7 @@ export class AttRequest {
       request,
       responseResolves,
       requestid,
+      allJsonResponseFlag,
       attMode,
       attConditions,
       additionParams,
@@ -37,6 +39,7 @@ export class AttRequest {
     this.userAddress = userAddress
     this.timestamp = + new Date()
     this.requestid = normalizeRequestId(requestid)
+    this.allJsonResponseFlag = allJsonResponseFlag ?? 'false';
     this.attMode = attMode
       ? {
         algorithmType: attMode.algorithmType,
@@ -81,6 +84,9 @@ export class AttRequest {
   }
   setRequestId(requestid: string) {
     this.requestid = normalizeRequestId(requestid);
+  }
+  setAllJsonResponseFlag(allJsonResponseFlag: 'true' | 'false') {
+    this.allJsonResponseFlag = allJsonResponseFlag === 'true' ? 'true' : 'false';
   }
   toJsonString() {
     return JSON.stringify(getInstanceProperties(this));
