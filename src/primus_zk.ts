@@ -19,9 +19,49 @@ const ALGORITHM_VERSION = '1.4.33';
 const buildAlgorithmParams = (method: string, params: Record<string, unknown>) =>
   JSON.stringify({ method, version: ALGORITHM_VERSION, params });
 
+type CallAlgorithm = (params: string) => Promise<string>;
+
 let nativeAddon: any = null;
-async function initAlgorithm(mode: AlgorithmBackend = 'auto'): Promise<(params: string) => Promise<string>> {
-  const tryLoadNative = (): ((params: string) => Promise<string>) | null => {
+let wasmReady: Promise<void> | undefined;
+let wasmCall: CallAlgorithm | undefined;
+let wasmInit: Promise<string> | undefined;
+
+async function loadWasm(): Promise<CallAlgorithm> {
+  if (wasmCall) return wasmCall;
+
+  const Module = require('./algorithm/client_plugin.js') as {
+    onRuntimeInitialized?: () => void;
+    cwrap(name: string, result: string, args: string[]): (params: string) => string;
+  };
+
+  // CommonJS caches the module, and Emscripten signals readiness only once.
+  if (!wasmReady) {
+    wasmReady = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        wasmReady = undefined;
+        reject(new Error('WASM module initialization timeout.'));
+      }, 5000);
+
+      Module.onRuntimeInitialized = () => {
+        clearTimeout(timer);
+        // A late callback still makes the runtime available to the next caller.
+        wasmReady ??= Promise.resolve();
+        resolve();
+      };
+    });
+  }
+  await wasmReady;
+
+  // Keep readiness separate so a failed cwrap can be retried.
+  if (!wasmCall) {
+    const invoke = Module.cwrap('callAlgorithm', 'string', ['string']);
+    wasmCall = (params) => Promise.resolve(invoke(params));
+  }
+  return wasmCall;
+}
+
+async function initAlgorithm(mode: AlgorithmBackend = 'auto'): Promise<CallAlgorithm> {
+  const tryLoadNative = (): CallAlgorithm | null => {
     try {
       const addon = require(path.join(__dirname, '../build/Release/primus-zktls-native.node'));
       console.log('[info] Native addon loaded.');
@@ -33,31 +73,6 @@ async function initAlgorithm(mode: AlgorithmBackend = 'auto'): Promise<(params: 
     }
   };
 
-  const tryLoadWasm = async (): Promise<((params: string) => Promise<string>) | null> => {
-    try {
-      const Module = require('./algorithm/client_plugin.js');
-      return new Promise((resolve, reject) => {
-        Module.onRuntimeInitialized = () => {
-          try {
-            const Module_callAlgorithm = Module.cwrap('callAlgorithm', 'string', ['string']);
-            console.log('[info] WASM module initialized.');
-            resolve(async (params: string) => Module_callAlgorithm(params));
-          } catch (e) {
-            console.error('[error] cwrap failed:', e);
-            reject(e);
-          }
-        };
-
-        setTimeout(() => {
-          reject(new Error('WASM module initialization timeout.'));
-        }, 5000); // e.g. 5s
-      });
-    } catch (e) {
-      console.error('[error] WASM module load failed:', e);
-      return null;
-    }
-  };
-
   if (mode === 'native') {
     const native = await tryLoadNative();
     if (!native) throw new Error('Native mode requested but addon not available.');
@@ -65,7 +80,7 @@ async function initAlgorithm(mode: AlgorithmBackend = 'auto'): Promise<(params: 
   }
 
   if (mode === 'wasm') {
-    return await tryLoadWasm();
+    return loadWasm();
   }
 
   // auto
@@ -76,7 +91,15 @@ async function initAlgorithm(mode: AlgorithmBackend = 'auto'): Promise<(params: 
   };
 
   console.log("Use WASM Mode.");
-  return await tryLoadWasm();
+  return loadWasm();
+}
+
+function isSuccessfulInit(result: string): boolean {
+  try {
+    return JSON.parse(result)?.retcode === '0';
+  } catch {
+    return false;
+  }
 }
 
 let callAlgorithm = null;
@@ -85,14 +108,27 @@ export const init = async (
   logLevel: AlgorithmLogLevel = 'error',
   logLength = 2048
 ) => {
-  callAlgorithm = await initAlgorithm(mode);
+  const invoke = await initAlgorithm(mode);
+  callAlgorithm = invoke;
 
   const logParams = buildAlgorithmParams('setLogConfig', { logLevel, logLength: String(logLength) });
-  const logResult = await callAlgorithm(logParams);
+  await invoke(logParams);
 
   const params = buildAlgorithmParams('init', {});
-  const result = await callAlgorithm(params);
-  return result;
+  if (invoke !== wasmCall) return invoke(params);
+
+  // The WASM algorithm rejects a second init. Share an in-flight or successful
+  // attempt, but preserve the original response and allow retries on failure.
+  if (wasmInit) return wasmInit;
+  wasmInit = invoke(params);
+  let succeeded = false;
+  try {
+    const result = await wasmInit;
+    succeeded = isSuccessfulInit(result);
+    return result;
+  } finally {
+    if (!succeeded) wasmInit = undefined;
+  }
 };
 
 function processRpc(msg: string): string {
