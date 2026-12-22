@@ -14,7 +14,19 @@ describe('Raw JSONPath regression', () => {
     ['{"a":{"a":{"a":42}}}', '$.a.a.a', '42'],
     ['{"a":{"b":"hello"}}', '$.a.b', '"hello"'],
     ['{"a":null}', '$.a', 'null'],
-    ['{"a":false}', '$.a', 'false']
+    ['{"a":false}', '$.a', 'false'],
+    // Whitespace before ',' / '}' / ']' must not leak into the raw value,
+    // otherwise the extracted bytes (and their hash) differ from the source.
+    ['{"a": 1 , "b": 2}', '$.a', '1'],
+    ['{"a": true }', '$.a', 'true'],
+    ['{"a": null\t}', '$.a', 'null'],
+    ['{"b": [10 , 20]}', '$.b[0]', '10'],
+    ['{"b": [10, 20 ]}', '$.b[1]', '20'],
+    ['{"a": {"b": 42 }}', '$.a.b', '42'],
+    // Raw extraction must agree with getJsonPathValue for numeric segments.
+    ['{"c": {"0": "zero"}}', '$.c[0]', '"zero"'],
+    ['{"d": ["x", "y"]}', '$.d.0', '"x"'],
+    ['{"d": ["x", "y"]}', '$.d.5', undefined]
   ];
 
   const hash = (value: string) =>
