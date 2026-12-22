@@ -1,5 +1,6 @@
 import { AttConditionExpansion, AttConditionItem, AttConditions, AttNetworkRequest, AttNetworkResponseResolve, SignedAttRequest, StartAttestationOptions } from './index.d';
 import { AlgorithmUrls } from './classes/AlgorithmUrls';
+import { ZkAttestationError } from './classes/Error';
 import { normalizeRequestId } from './utils/requestId';
 type AssemblyOptions = Pick<Required<StartAttestationOptions>, 'proveLargeData' | 'offlineTimeout'>;
 
@@ -108,38 +109,48 @@ function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNet
         : [responseResolves as AttNetworkResponseResolve[]];
     return groups.map((group, idx) => {
         const urlItemConditions: AttConditionItem[] | undefined = attConditions[idx];
-        const subconditions = group.map(rR => {
-            let itemOp = '';
-            let itemValue = '';
-            const { keyName, parsePath, parseType } = rR;
-            if (urlItemConditions && Array.isArray(urlItemConditions)) {
-                // Find matching condition by field name
-                const matchingCondition = urlItemConditions.find((cond) => {
-                    if (isMatchOneCondition(cond)) {
-                        return cond.key === keyName;
-                    }
-                    return cond.field === keyName;
-                });
-                if (matchingCondition) {
-                    if (isMatchOneCondition(matchingCondition)) {
-                        return {
-                            type: matchingCondition.type,
-                            op: matchingCondition.op,
-                            field: matchingCondition.field,
-                            subconditions: matchingCondition.value,
-                        };
-                    }
-                    itemOp = matchingCondition.op;
-                    itemValue = matchingCondition.value ?? '';
-                }
+        const conditions = Array.isArray(urlItemConditions) ? urlItemConditions : [];
+        // A condition naming a field with no matching responseResolve would
+        // otherwise be silently dropped, producing a weaker proof than requested.
+        for (const cond of conditions) {
+            const condKey = isMatchOneCondition(cond) ? cond.key : cond.field;
+            if (!group.some(rR => rR.keyName === condKey)) {
+                throw new ZkAttestationError('00005', `attConditions[${idx}] references unknown field "${condKey}": no responseResolve with that keyName`);
             }
-            return {
-                field: _getField(parsePath, itemOp, parseType),
-                reveal_id: keyName,
-                op: _getOp(itemOp),
-                type: _getType(itemOp),
-                value: itemValue,
-            };
+        }
+        const subconditions = group.flatMap(rR => {
+            const { keyName, parsePath, parseType } = rR;
+            // Emit one subcondition per condition so multiple conditions on the
+            // same field (e.g. balance > 10 AND balance < 20) are all applied.
+            const matchingConditions = conditions.filter(cond =>
+                isMatchOneCondition(cond) ? cond.key === keyName : cond.field === keyName
+            );
+            if (matchingConditions.length === 0) {
+                return [{
+                    field: _getField(parsePath, '', parseType),
+                    reveal_id: keyName,
+                    op: _getOp(''),
+                    type: _getType(''),
+                    value: '',
+                }];
+            }
+            return matchingConditions.map(cond => {
+                if (isMatchOneCondition(cond)) {
+                    return {
+                        type: cond.type,
+                        op: cond.op,
+                        field: cond.field,
+                        subconditions: cond.value,
+                    };
+                }
+                return {
+                    field: _getField(parsePath, cond.op, parseType),
+                    reveal_id: keyName,
+                    op: _getOp(cond.op),
+                    type: _getType(cond.op),
+                    value: cond.value ?? '',
+                };
+            });
         });
 
         return {
