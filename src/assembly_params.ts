@@ -103,19 +103,111 @@ function isMatchOneCondition(condition: AttConditionItem): condition is AttCondi
     return condition.op === 'MATCH_ONE';
 }
 
-function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNetworkResponseResolve[][], attConditions: AttConditions = []) {
+// Every op in AttConditionOp. Anything else (empty, missing, typo'd,
+// wrong case) must be rejected: _getOp/_getType would otherwise turn it
+// into a raw FIELD_REVEAL of the field the condition was meant to guard.
+const CONDITION_OPS = [
+    'SHA256_EX', 'SHA256_WITH_SALT', 'SHA256', 'REVEAL_STRING',
+    'STREQ', 'STRNEQ', 'STRCASEEQ', 'STRCASENEQ', 'MATCH_ONE',
+    '>', '>=', '=', '!=', '<', '<=',
+];
+// Ops that compare against a caller-supplied value; without one the
+// comparison is meaningless, so a missing value is malformed, not ''.
+const VALUE_REQUIRED_OPS = ['>', '>=', '=', '!=', '<', '<=', 'STREQ', 'STRNEQ', 'STRCASEEQ', 'STRCASENEQ'];
+
+// Format an untrusted value for an error message without ever throwing
+// (Symbol / null-prototype object / throwing toString) or echoing an
+// unbounded string back into logs.
+function describeValue(value: unknown): string {
+    if (typeof value === 'string') return value.length > 64 ? `${value.slice(0, 64)}...` : value;
+    if (value === null || value === undefined) return String(value);
+    return typeof value;
+}
+
+function invalidCondition(idx: number, detail: string): ZkAttestationError {
+    return new ZkAttestationError('00005', `Invalid attConditions[${idx}]: ${detail}`);
+}
+
+// Validate one condition and return its normalized comparison value
+// (undefined for MATCH_ONE, whose value is the subcondition list).
+function validateCondition(cond: AttConditionItem, idx: number): string | undefined {
+    if (!cond || typeof cond !== 'object' || Array.isArray(cond)) {
+        throw invalidCondition(idx, 'each condition must be an object');
+    }
+    if (typeof cond.op !== 'string' || !CONDITION_OPS.includes(cond.op)) {
+        throw invalidCondition(idx, `unsupported op "${describeValue(cond.op)}"`);
+    }
+    if (isMatchOneCondition(cond)) {
+        if (typeof cond.key !== 'string' || cond.key === '') {
+            throw invalidCondition(idx, 'MATCH_ONE condition requires a non-empty key');
+        }
+        if (typeof cond.field !== 'string' || cond.field === '') {
+            throw invalidCondition(idx, 'MATCH_ONE condition requires a non-empty field');
+        }
+        if (!Array.isArray(cond.value) || cond.value.length === 0) {
+            throw invalidCondition(idx, 'MATCH_ONE condition requires a non-empty subcondition list');
+        }
+        for (const sub of cond.value) {
+            // Subconditions are field conditions; a nested MATCH_ONE or an
+            // empty/unknown op would reach the algorithm unvalidated.
+            if (!sub || typeof sub !== 'object' || Array.isArray(sub)
+                || typeof sub.op !== 'string' || sub.op === 'MATCH_ONE' || !CONDITION_OPS.includes(sub.op)
+                || typeof sub.field !== 'string' || sub.field === '') {
+                throw invalidCondition(idx, 'MATCH_ONE subconditions require a field and a supported op');
+            }
+            normalizeConditionValue(sub.op, sub.value, idx);
+        }
+        return undefined;
+    }
+    if (typeof cond.field !== 'string' || cond.field === '') {
+        throw invalidCondition(idx, 'each condition requires a non-empty field');
+    }
+    return normalizeConditionValue(cond.op, cond.value, idx);
+}
+
+function normalizeConditionValue(op: string, value: unknown, idx: number): string {
+    if (value === undefined || value === null) {
+        if (VALUE_REQUIRED_OPS.includes(op)) {
+            throw invalidCondition(idx, `op "${op}" requires a value`);
+        }
+        return '';
+    }
+    if (typeof value === 'string') return value;
+    // A backend signer may emit a JSON number/boolean; normalize it to the
+    // string form the algorithm expects instead of passing it through raw.
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    throw invalidCondition(idx, `op "${op}" value must be a string`);
+}
+
+function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNetworkResponseResolve[][], attConditions: AttConditions | null = []) {
     const groups = Array.isArray(responseResolves[0])
         ? responseResolves as AttNetworkResponseResolve[][]
         : [responseResolves as AttNetworkResponseResolve[]];
+    // null is accepted as "no conditions" elsewhere in validation; any
+    // other non-array shape (e.g. a flat condition list missing one level
+    // of nesting) carries condition intent that must not silently drop
+    // into a raw reveal of every field.
+    const conditionGroups = attConditions ?? [];
+    if (!Array.isArray(conditionGroups)) {
+        throw new ZkAttestationError('00005', 'attConditions must be an array of condition groups');
+    }
+    if (conditionGroups.length > groups.length) {
+        throw new ZkAttestationError('00005', `attConditions has ${conditionGroups.length} groups but there are only ${groups.length} responseResolve group(s); extra conditions would be dropped`);
+    }
     return groups.map((group, idx) => {
-        const urlItemConditions: AttConditionItem[] | undefined = attConditions[idx];
+        const urlItemConditions = conditionGroups[idx] as AttConditionItem[] | null | undefined;
+        if (urlItemConditions !== undefined && urlItemConditions !== null && !Array.isArray(urlItemConditions)) {
+            throw invalidCondition(idx, 'each attConditions group must be an array of conditions');
+        }
         const conditions = Array.isArray(urlItemConditions) ? urlItemConditions : [];
-        // A condition naming a field with no matching responseResolve would
-        // otherwise be silently dropped, producing a weaker proof than requested.
+        const normalizedValues = new Map<AttConditionItem, string | undefined>();
         for (const cond of conditions) {
+            normalizedValues.set(cond, validateCondition(cond, idx));
             const condKey = isMatchOneCondition(cond) ? cond.key : cond.field;
+            // A condition naming a field with no matching responseResolve would
+            // otherwise be silently dropped, producing a weaker proof than requested.
             if (!group.some(rR => rR.keyName === condKey)) {
-                throw new ZkAttestationError('00005', `attConditions[${idx}] references unknown field "${condKey}": no responseResolve with that keyName`);
+                throw new ZkAttestationError('00005', `attConditions[${idx}] references unknown field "${describeValue(condKey)}": no responseResolve with that keyName`);
             }
         }
         const subconditions = group.flatMap(rR => {
@@ -137,10 +229,16 @@ function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNet
             return matchingConditions.map(cond => {
                 if (isMatchOneCondition(cond)) {
                     return {
-                        type: cond.type,
+                        type: 'CONDITION_EXPANSION',
                         op: cond.op,
                         field: cond.field,
-                        subconditions: cond.value,
+                        // Clone rather than pass through, so normalized
+                        // values are emitted without mutating the caller's
+                        // condition objects.
+                        subconditions: cond.value.map(sub => ({
+                            ...sub,
+                            value: normalizeConditionValue(sub.op, sub.value, idx),
+                        })),
                     };
                 }
                 return {
@@ -148,7 +246,7 @@ function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNet
                     reveal_id: keyName,
                     op: _getOp(cond.op),
                     type: _getType(cond.op),
-                    value: cond.value ?? '',
+                    value: normalizedValues.get(cond) ?? '',
                 };
             });
         });
