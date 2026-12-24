@@ -399,6 +399,39 @@ class PrimusCoreTLS {
       }
     }
 
+    // Validate attMode/sslCipher: an unrecognized algorithmType must not
+    // silently downgrade mpctls to proxytls in assemblyParams.
+    // Malformed values come from untrusted JSON/JS callers, so format them
+    // for the error message without interpolating them directly: a Symbol,
+    // a null-prototype object or a throwing toString would otherwise turn
+    // this 00005 into a TypeError, and a huge string would flood logs.
+    const describeValue = (value: unknown): string => {
+      if (typeof value === 'string') return value.length > 64 ? `${value.slice(0, 64)}...` : value
+      if (value === null || value === undefined) return String(value)
+      return typeof value
+    }
+    const attMode = (attRequest as any).attMode
+    if (attMode !== undefined && attMode !== null) {
+      // Read each field once: a getter must not be able to return a valid
+      // value to the check and a different one to the error message.
+      const algorithmType = typeof attMode === 'object' ? attMode.algorithmType : undefined
+      if (!['mpctls', 'proxytls'].includes(algorithmType)) {
+        throw new ZkAttestationError('00005', `Invalid attMode.algorithmType: ${describeValue(algorithmType)}`)
+      }
+      const resultType = attMode.resultType
+      // null means "absent" for attMode/sslCipher above and in AttRequest
+      // (resultType ?? 'plain'), so accept it here too instead of
+      // rejecting only this one field's null.
+      if (resultType !== undefined && resultType !== null && !['plain', 'cipher'].includes(resultType)) {
+        throw new ZkAttestationError('00005', `Invalid attMode.resultType: ${describeValue(resultType)}`)
+      }
+    }
+    const sslCipher = (attRequest as any).sslCipher
+    if (sslCipher !== undefined && sslCipher !== null &&
+        !['ECDHE-RSA-AES128-GCM-SHA256', 'ECDHE-ECDSA-AES128-GCM-SHA256'].includes(sslCipher)) {
+      throw new ZkAttestationError('00005', `Invalid sslCipher: ${describeValue(sslCipher)}`)
+    }
+
     this._validateRequestResponseAlignment(attRequest)
   }
 
