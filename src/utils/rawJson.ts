@@ -37,7 +37,11 @@ export function getRawJsonPathValue(source: string, path: string): string | unde
     offset = skipWhitespace(offset);
     if (source[offset] === '"') return scanString(offset);
     if (source[offset] !== '{' && source[offset] !== '[') {
+      const valueStart = offset;
       while (offset < source.length && !',}]'.includes(source[offset])) offset++;
+      // Trailing whitespace before ',' / '}' / ']' is not part of the value;
+      // including it would change the extracted bytes (and their hash).
+      while (offset > valueStart && /\s/.test(source[offset - 1])) offset--;
       return offset;
     }
     const stack: string[] = [];
@@ -53,7 +57,7 @@ export function getRawJsonPathValue(source: string, path: string): string | unde
   let start = skipWhitespace(0);
   for (const [position, segment] of segments.entries()) {
     start = skipWhitespace(start);
-    if (typeof segment === 'string' && source[start] === '{') {
+    if (source[start] === '{') {
       let cursor = start + 1;
       let found: { start: number; end: number } | undefined;
       while (cursor < source.length && source[cursor] !== '}') {
@@ -66,20 +70,28 @@ export function getRawJsonPathValue(source: string, path: string): string | unde
         if (source[cursor++] !== ':') break;
         const valueStart = skipWhitespace(cursor);
         const valueEnd = scanValue(valueStart);
-        if (key === segment) found = { start: valueStart, end: valueEnd };
+        // Match getJsonPathValue: a numeric segment also addresses an
+        // object key, e.g. $.c[0] on {"c":{"0":"zero"}}.
+        if (key === String(segment)) found = { start: valueStart, end: valueEnd };
         cursor = valueEnd;
       }
       if (!found) return undefined;
       start = found.start;
       if (position === segments.length - 1) return source.slice(found.start, found.end);
-    } else if (typeof segment === 'number' && source[start] === '[') {
+    } else if (
+      source[start] === '[' &&
+      (typeof segment === 'number' || /^(0|[1-9]\d*)$/.test(segment))
+    ) {
+      // Match getJsonPathValue: a numeric dot segment also addresses an
+      // array element, e.g. $.d.0 on {"d":["x"]}.
+      const index = Number(segment);
       let cursor = start + 1;
-      for (let i = 0; i <= segment; i++) {
+      for (let i = 0; i <= index; i++) {
         cursor = skipWhitespace(cursor);
         if (cursor >= source.length || source[cursor] === ']') return undefined;
         const valueStart = cursor;
         const valueEnd = scanValue(valueStart);
-        if (i === segment) {
+        if (i === index) {
           if (position === segments.length - 1) return source.slice(valueStart, valueEnd);
           start = valueStart;
           break;

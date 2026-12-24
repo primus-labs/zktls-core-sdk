@@ -399,6 +399,23 @@ class PrimusCoreTLS {
       }
     }
 
+    // Validate attMode/sslCipher: an unrecognized algorithmType must not
+    // silently downgrade mpctls to proxytls in assemblyParams.
+    const attMode = (attRequest as any).attMode
+    if (attMode !== undefined && attMode !== null) {
+      if (!['mpctls', 'proxytls'].includes(attMode.algorithmType)) {
+        throw new ZkAttestationError('00005', 'Invalid attMode.algorithmType, expected mpctls or proxytls')
+      }
+      if (attMode.resultType !== undefined && !['plain', 'cipher'].includes(attMode.resultType)) {
+        throw new ZkAttestationError('00005', 'Invalid attMode.resultType, expected plain or cipher')
+      }
+    }
+    const sslCipher = (attRequest as any).sslCipher
+    if (sslCipher !== undefined && sslCipher !== null &&
+        !['ECDHE-RSA-AES128-GCM-SHA256', 'ECDHE-ECDSA-AES128-GCM-SHA256'].includes(sslCipher)) {
+      throw new ZkAttestationError('00005', 'Invalid sslCipher, unsupported cipher')
+    }
+
     this._validateRequestResponseAlignment(attRequest)
   }
 
