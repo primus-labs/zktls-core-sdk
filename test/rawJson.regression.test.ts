@@ -26,7 +26,13 @@ describe('Raw JSONPath regression', () => {
     // Raw extraction must agree with getJsonPathValue for numeric segments.
     ['{"c": {"0": "zero"}}', '$.c[0]', '"zero"'],
     ['{"d": ["x", "y"]}', '$.d.0', '"x"'],
-    ['{"d": ["x", "y"]}', '$.d.5', undefined]
+    ['{"d": ["x", "y"]}', '$.d.5', undefined],
+    // Dot segments are literal string keys; a leading zero must not alias an index.
+    ['{"d":["zero","one"]}', '$.d.01', undefined],
+    ['{"d":["zero","one"]}', '$.d.00', undefined],
+    ['{"d":["zero",{"ok":1}]}', '$.d.01.ok', undefined],
+    // Numeric bracket notation is normalized by jsonPathSegments as before.
+    ['{"d":["zero","one"]}', '$.d[01]', '"one"']
   ];
 
   const hash = (value: string) =>

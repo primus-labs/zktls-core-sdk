@@ -109,10 +109,17 @@ function assemblyResponse(responseResolves: AttNetworkResponseResolve[] | AttNet
         : [responseResolves as AttNetworkResponseResolve[]];
     return groups.map((group, idx) => {
         const urlItemConditions: AttConditionItem[] | undefined = attConditions[idx];
+        if (urlItemConditions !== undefined && !Array.isArray(urlItemConditions)) {
+            throw new ZkAttestationError('00005', `attConditions[${idx}] must be an array`);
+        }
         const conditions = Array.isArray(urlItemConditions) ? urlItemConditions : [];
         // A condition naming a field with no matching responseResolve would
         // otherwise be silently dropped, producing a weaker proof than requested.
         for (const cond of conditions) {
+            if (!cond || typeof cond !== 'object' || Array.isArray(cond) ||
+                typeof cond.op !== 'string' || cond.op.trim() === '') {
+                throw new ZkAttestationError('00005', `attConditions[${idx}] contains a missing or invalid condition operator`);
+            }
             const condKey = isMatchOneCondition(cond) ? cond.key : cond.field;
             if (!group.some(rR => rR.keyName === condKey)) {
                 throw new ZkAttestationError('00005', `attConditions[${idx}] references unknown field "${condKey}": no responseResolve with that keyName`);

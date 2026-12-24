@@ -80,7 +80,7 @@ export function getRawJsonPathValue(source: string, path: string): string | unde
       if (position === segments.length - 1) return source.slice(found.start, found.end);
     } else if (
       source[start] === '[' &&
-      (typeof segment === 'number' || /^\d+$/.test(segment))
+      (typeof segment === 'number' || /^(0|[1-9]\d*)$/.test(segment))
     ) {
       // Match getJsonPathValue: a numeric dot segment also addresses an
       // array element, e.g. $.d.0 on {"d":["x"]}.
