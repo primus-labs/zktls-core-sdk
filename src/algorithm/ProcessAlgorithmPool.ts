@@ -199,6 +199,10 @@ export class ProcessAlgorithmPool implements AlgorithmRunner {
         return;
       }
       Promise.resolve(task.options.onResult(message.result)).catch((error) => {
+        // The worker may have finished this task while the callback was pending.
+        if (worker.currentTask !== task) {
+          return;
+        }
         task.reject(error);
         this.restartWorker(worker);
       });

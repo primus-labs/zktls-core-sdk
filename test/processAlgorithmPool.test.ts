@@ -173,4 +173,58 @@ describe('ProcessAlgorithmPool', () => {
     await pool.close();
     jest.useRealTimers();
   });
+
+  it('ignores a late progress rejection after the worker has been reassigned', async () => {
+    const worker = new FakeWorker();
+    const pool = new ProcessAlgorithmPool({
+      backend: 'native',
+      concurrency: 2,
+      logLevel: 'error',
+      logLength: 2048,
+      createWorker: () => worker,
+    });
+    const options = { timeout: 1000, pollIntervalMs: 10 };
+    let rejectProgress!: (error: Error) => void;
+    const progress = new Promise<void>((_, reject) => { rejectProgress = reject; });
+    const onResult = jest.fn(() => progress);
+    const first = pool.runAttestation({ requestid: 'first' }, { ...options, onResult });
+    await new Promise((resolve) => setImmediate(resolve));
+    const firstId = (worker.sent[1] as { id: string }).id;
+    worker.emit('message', { id: firstId, type: 'progress', result: 'chunk' });
+    expect(onResult).toHaveBeenCalledWith('chunk');
+    worker.emit('message', { id: firstId, type: 'done', result: 'first result' });
+    await expect(first).resolves.toBe('first result');
+
+    const second = pool.runAttestation({ requestid: 'second' }, options);
+    const secondId = (worker.sent[2] as { id: string }).id;
+    rejectProgress(new Error('late callback failure'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(worker.killed).toBe(false);
+    worker.emit('message', { id: secondId, type: 'done', result: 'second result' });
+    await expect(second).resolves.toBe('second result');
+    await pool.close();
+  });
+
+  it('still rejects the active task and retires its worker when progress fails', async () => {
+    const worker = new FakeWorker();
+    const pool = new ProcessAlgorithmPool({
+      backend: 'native',
+      concurrency: 2,
+      logLevel: 'error',
+      logLength: 2048,
+      createWorker: () => worker,
+    });
+    const failure = new Error('active callback failure');
+    const task = pool.runAttestation({ requestid: 'active' }, {
+      timeout: 1000,
+      pollIntervalMs: 10,
+      onResult: async () => { throw failure; },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const id = (worker.sent[1] as { id: string }).id;
+    worker.emit('message', { id, type: 'progress', result: 'chunk' });
+    await expect(task).rejects.toBe(failure);
+    expect(worker.killed).toBe(true);
+    await pool.close();
+  });
 });
