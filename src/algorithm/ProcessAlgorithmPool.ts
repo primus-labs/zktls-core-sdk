@@ -218,7 +218,10 @@ export class ProcessAlgorithmPool implements AlgorithmRunner {
     const initWaiter = this.initWaiters.get(message.id);
     if (initWaiter) {
       this.initWaiters.delete(message.id);
+      worker.initId = undefined;
       initWaiter.reject(deserializeError(message.error));
+      // The child reports init errors over IPC and keeps listening for messages.
+      worker.process.kill();
       return;
     }
 

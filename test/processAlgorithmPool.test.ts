@@ -144,6 +144,32 @@ describe('ProcessAlgorithmPool', () => {
     await pool.close();
   });
 
+  it('terminates workers that report init errors and allows a replacement to run', async () => {
+    const failed = new FakeWorker(false);
+    const replacement = new FakeWorker();
+    const pool = new ProcessAlgorithmPool({
+      backend: 'native',
+      concurrency: 2,
+      logLevel: 'error',
+      logLength: 2048,
+      createWorker: jest.fn().mockReturnValueOnce(failed).mockReturnValue(replacement),
+    });
+    const options = { timeout: 1000, pollIntervalMs: 10 };
+    const first = pool.runAttestation({}, options);
+    const init = failed.sent[0] as { id: string };
+    failed.emit('message', { id: init.id, type: 'error', error: { message: 'init failed' } });
+
+    await expect(first).rejects.toThrow('init failed');
+    expect(failed.killed).toBe(true);
+
+    const next = pool.runAttestation({}, options);
+    await new Promise((resolve) => setImmediate(resolve));
+    const task = replacement.sent[1] as { id: string };
+    replacement.emit('message', { id: task.id, type: 'done', result: 'ok' });
+    await expect(next).resolves.toBe('ok');
+    await pool.close();
+  });
+
   it('rejects a task when the worker does not become ready before init timeout', async () => {
     jest.useFakeTimers();
     const workers: FakeWorker[] = [];
