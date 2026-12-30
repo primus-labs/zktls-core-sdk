@@ -65,6 +65,16 @@ export function getJsonPathValue(value: unknown, path: string): unknown {
 
 export function getRawJsonPathValue(source: string, path: string): string | undefined {
   if (typeof source !== 'string') return undefined;
+  // Malformed JSON has no raw value to extract: the parsed path returns ''
+  // for it, so raw extraction must agree — return undefined instead of
+  // throwing on a bad key escape or slicing a value out of truncated /
+  // trailing-garbage source. The parse is validation only; the returned
+  // bytes still come from the raw source.
+  try {
+    JSON.parse(source);
+  } catch {
+    return undefined;
+  }
   const segments = jsonPathSegments(path);
   if (!segments) return undefined;
   if (segments.length === 0) return source;

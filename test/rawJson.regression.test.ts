@@ -86,6 +86,24 @@ describe('Raw JSONPath regression', () => {
     }
   });
 
+  // Malformed sources: the parsed path returns '' (JSON.parse throws), so
+  // raw extraction must return undefined too — never throw, never extract
+  // a value from JSON that does not parse.
+  test.each([
+    ['{"\\x":1}', '$.a'],
+    ['{"a":1', '$.a'],
+    ['{"a":[1,2}', '$.a'],
+    ['{"a":"unterminated}', '$.a'],
+    ['{"a":1}trailing', '$.a'],
+    ['{"a":01}', '$.a'],
+    ['{"a":1,}', '$.a'],
+    ['not json', '$.a'],
+    ['{"a":1', '$'],
+  ])('malformed source %s at %s returns undefined', (source, path) => {
+    expect(() => getRawJsonPathValue(source, path)).not.toThrow();
+    expect(getRawJsonPathValue(source, path)).toBeUndefined();
+  });
+
   it('returns undefined instead of throwing on non-string inputs', () => {
     expect(getRawJsonPathValue(null as any, '$.a')).toBeUndefined();
     expect(getRawJsonPathValue(undefined as any, '$.a')).toBeUndefined();
